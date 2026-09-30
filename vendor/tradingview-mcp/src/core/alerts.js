@@ -23,9 +23,45 @@ const VISIBLE_FN = `
   }
 `;
 
-const MAIN_DIALOG_SELECTOR = '.dialog-qyCw0PaN:not(.messagePopup-n3DR6Ngd):not(.conditionPopup-n3DR6Ngd)';
-const SUB_DIALOG_SELECTOR = '.conditionPopup-n3DR6Ngd';
-const MESSAGE_POPUP_SELECTOR = '.messagePopup-n3DR6Ngd';
+// Locate dialog parts by data-qa-id: TradingView re-hashes CSS-module class
+// names on each release (Desktop 3.4 broke every hashed-class hook).
+export const MAIN_DIALOG_SELECTOR = '[data-qa-id="alerts-create-edit-dialog"]';
+export const SUB_DIALOG_SELECTOR = '[data-qa-id="alerts-condition-add-edit-dialog"]';
+export const MESSAGE_POPUP_SELECTOR = '[data-qa-id="alerts-message-edit-dialog"]';
+
+// Value field of a condition row; first visible input as a fallback.
+const VALUE_INPUT_FN = `
+  function valueInput(dlg){
+    return dlg.querySelector('[data-qa-id~="end-band-range-input"]')
+      || Array.from(dlg.querySelectorAll('input')).filter(visible)[0]
+      || null;
+  }
+`;
+
+// Series/source picker option (Price, Vol, EMA …) by its visible label.
+const SOURCE_OPTION_FN = `
+  function sourceOption(label){
+    return Array.from(document.querySelectorAll('[role="option"]'))
+      .filter(visible)
+      .filter(function(el){
+        var t = el.querySelector('[data-qa-id="main-series-select-title"]') || el;
+        return (t.textContent||'').trim() === label;
+      })[0] || null;
+  }
+`;
+
+// "Message" row button of the main dialog (opens the message popup).
+const MESSAGE_BUTTON_FN = `
+  function messageButton(dlg){
+    var btn = dlg.querySelector('[data-qa-id="alert-message-button"]');
+    if (btn) return btn;
+    var leg = Array.from(dlg.querySelectorAll('legend')).filter(function(l){
+      return /^(message|сообщение)$/i.test((l.textContent||'').trim());
+    })[0];
+    var fset = leg && leg.closest('fieldset');
+    return fset ? fset.querySelector('button') : null;
+  }
+`;
 
 async function readDialogTitle() {
   return await evaluate(`
@@ -101,9 +137,10 @@ async function getInputRect(dialogSelector) {
   return await evaluate(`
     (function() {
       ${VISIBLE_FN}
+      ${VALUE_INPUT_FN}
       var dlg = Array.from(document.querySelectorAll('${dialogSelector}')).filter(visible)[0];
       if (!dlg) return null;
-      var inp = Array.from(dlg.querySelectorAll('input')).filter(visible)[0];
+      var inp = valueInput(dlg);
       if (!inp) return null;
       var r = inp.getBoundingClientRect();
       return { x: r.left + r.width / 2, y: r.top + r.height / 2, value: inp.value };
@@ -129,8 +166,9 @@ async function typeIntoInput(dialogSelector, value) {
   const focusCheck = await evaluate(`
     (function() {
       ${VISIBLE_FN}
+      ${VALUE_INPUT_FN}
       var dlg = Array.from(document.querySelectorAll('${dialogSelector}')).filter(visible)[0];
-      var inp = dlg ? Array.from(dlg.querySelectorAll('input')).filter(visible)[0] : null;
+      var inp = dlg ? valueInput(dlg) : null;
       return {
         active_is_input: document.activeElement === inp,
         active_tag: document.activeElement ? document.activeElement.tagName : null,
@@ -151,8 +189,9 @@ async function typeIntoInput(dialogSelector, value) {
   await evaluate(`
     (function() {
       ${VISIBLE_FN}
+      ${VALUE_INPUT_FN}
       var dlg = Array.from(document.querySelectorAll('${dialogSelector}')).filter(visible)[0];
-      var inp = dlg ? Array.from(dlg.querySelectorAll('input')).filter(visible)[0] : null;
+      var inp = dlg ? valueInput(dlg) : null;
       if (!inp) return false;
       var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
       setter.call(inp, inp.value);
@@ -167,8 +206,9 @@ async function typeIntoInput(dialogSelector, value) {
   const after = await evaluate(`
     (function() {
       ${VISIBLE_FN}
+      ${VALUE_INPUT_FN}
       var dlg = Array.from(document.querySelectorAll('${dialogSelector}')).filter(visible)[0];
-      var inp = dlg ? Array.from(dlg.querySelectorAll('input')).filter(visible)[0] : null;
+      var inp = dlg ? valueInput(dlg) : null;
       return { input_value: inp ? inp.value : null };
     })()
   `);
@@ -191,10 +231,9 @@ async function selectMainSource(label) {
       ${VISIBLE_FN}
       var dlg = Array.from(document.querySelectorAll('${MAIN_DIALOG_SELECTOR}')).filter(visible)[0];
       if (!dlg) return false;
-      var combo = dlg.querySelector('[class*="select-VfhgWFqC"]');
+      var combo = dlg.querySelector('[data-qa-id~="main-series-select"]')
+        || dlg.querySelector('span[role="button"]');
       if (combo) { combo.click(); return true; }
-      var spanBtn = dlg.querySelector('span[role="button"]');
-      if (spanBtn) { spanBtn.click(); return true; }
       return false;
     })()
   `);
@@ -202,19 +241,13 @@ async function selectMainSource(label) {
   return await evaluate(`
     (function() {
       ${VISIBLE_FN}
-      var target = ${target};
-      var labels = Array.from(document.querySelectorAll('[class*="label-VfhgWFqC"]'))
-        .filter(visible)
-        .filter(function(el){ return (el.textContent||'').trim() === target; });
-      if (!labels.length) {
+      ${SOURCE_OPTION_FN}
+      var opt = sourceOption(${target});
+      if (!opt) {
         document.body.click();
         return { ok: false, reason: 'option_not_found' };
       }
-      var p = labels[0].parentElement;
-      while (p && !(p.className && /item/i.test(p.className.toString())) && p.tagName !== 'BUTTON' && p !== document.body) {
-        p = p.parentElement;
-      }
-      (p || labels[0]).click();
+      opt.click();
       return { ok: true };
     })()
   `);
@@ -226,9 +259,10 @@ async function clickAddConditionButton() {
       ${VISIBLE_FN}
       var dlg = Array.from(document.querySelectorAll('${MAIN_DIALOG_SELECTOR}')).filter(visible)[0];
       if (!dlg) return { ok: false, reason: 'no_dialog' };
-      var btn = Array.from(dlg.querySelectorAll('button'))
-        .filter(visible)
-        .filter(function(b){ return /^add condition$/i.test((b.textContent||'').trim()); })[0];
+      var btn = dlg.querySelector('[data-qa-id="add-condition-button"]')
+        || Array.from(dlg.querySelectorAll('button'))
+          .filter(visible)
+          .filter(function(b){ return /^add condition$/i.test((b.textContent||'').trim()); })[0];
       if (!btn) return { ok: false, reason: 'no_add_condition_btn' };
       btn.click();
       return { ok: true };
@@ -244,7 +278,8 @@ async function openSubDialogSourceCombo() {
       ${VISIBLE_FN}
       var dlg = Array.from(document.querySelectorAll('${SUB_DIALOG_SELECTOR}')).filter(visible)[0];
       if (!dlg) return { ok: false, reason: 'no_sub_dialog' };
-      var spanBtn = dlg.querySelector('span[role="button"]');
+      var spanBtn = dlg.querySelector('[data-qa-id~="main-series-select"]')
+        || dlg.querySelector('span[role="button"]');
       if (!spanBtn) return { ok: false, reason: 'no_combo' };
       spanBtn.click();
       return { ok: true };
@@ -259,16 +294,10 @@ async function pickSourceOption(label) {
   return await evaluate(`
     (function() {
       ${VISIBLE_FN}
-      var target = ${target};
-      var labels = Array.from(document.querySelectorAll('[class*="label-VfhgWFqC"]'))
-        .filter(visible)
-        .filter(function(el){ return (el.textContent||'').trim() === target; });
-      if (!labels.length) return { ok: false, reason: 'option_not_found' };
-      var p = labels[0].parentElement;
-      while (p && !(p.className && /item/i.test(p.className.toString())) && p.tagName !== 'BUTTON' && p !== document.body) {
-        p = p.parentElement;
-      }
-      (p || labels[0]).click();
+      ${SOURCE_OPTION_FN}
+      var opt = sourceOption(${target});
+      if (!opt) return { ok: false, reason: 'option_not_found' };
+      opt.click();
       return { ok: true };
     })()
   `);
@@ -281,34 +310,41 @@ async function selectConditionInDialog(dialogSelector, condition) {
       ${VISIBLE_FN}
       var dlg = Array.from(document.querySelectorAll('${dialogSelector}')).filter(visible)[0];
       if (!dlg) return false;
-      var btn = Array.from(dlg.querySelectorAll('button'))
-        .filter(visible)
-        .filter(function(b){ return /^crossing/i.test((b.textContent||'').trim()); })[0];
+      var btn = dlg.querySelector('[data-qa-id="operator-dropdown"]')
+        || Array.from(dlg.querySelectorAll('button'))
+          .filter(visible)
+          .filter(function(b){ return /^crossing/i.test((b.textContent||'').trim()); })[0];
       if (btn) { btn.click(); return true; }
       return false;
     })()
   `);
   await sleep(400);
   const target = JSON.stringify(condition);
-  return await evaluate(`
+  // Primary operators (Crossing / Up / Down) are listed directly; the rest
+  // (Greater Than, Channel …) sit behind a collapsed "Show more" section.
+  const pick = (expandMore) => evaluate(`
     (function() {
       ${VISIBLE_FN}
-      var target = ${target};
-      var sm = Array.from(document.querySelectorAll('.title-G9CradYu, .sectionTitle-PTVMorAu'))
+      var target = ${target}.toLowerCase();
+      var match = Array.from(document.querySelectorAll('[data-qa-id$="operator-dropdown-item"]'))
         .filter(visible)
-        .filter(function(el){ return /show more/i.test(el.textContent); })[0];
-      if (sm) sm.click();
-      var items = Array.from(document.querySelectorAll('[class*="button-fOp9u5tE"]'))
-        .filter(visible);
-      var match = items.filter(function(el){ return (el.textContent||'').trim().toLowerCase() === target.toLowerCase(); })[0];
-      if (!match) {
-        document.body.click();
-        return { ok: false, reason: 'condition_not_found' };
+        .filter(function(el){ return (el.textContent||'').trim().toLowerCase() === target; })[0];
+      if (match) { match.click(); return { ok: true }; }
+      if (${expandMore}) {
+        var box = document.querySelector('[data-qa-id="operator-dropdown-container"]');
+        var sm = box && Array.from(box.querySelectorAll('button'))
+          .filter(visible)
+          .filter(function(el){ return /^show more$/i.test((el.textContent||'').trim()); })[0];
+        if (sm) { sm.click(); return { ok: false, reason: 'expanded' }; }
       }
-      match.click();
-      return { ok: true };
+      document.body.click();
+      return { ok: false, reason: 'condition_not_found' };
     })()
   `);
+  const first = await pick(true);
+  if (first?.reason !== 'expanded') return first;
+  await sleep(400);
+  return await pick(false);
 }
 
 async function fillSubDialogValueInput(value) {
@@ -337,15 +373,10 @@ async function openMessagePopup() {
   const r = await evaluate(`
     (function() {
       ${VISIBLE_FN}
+      ${MESSAGE_BUTTON_FN}
       var dlg = Array.from(document.querySelectorAll('${MAIN_DIALOG_SELECTOR}')).filter(visible)[0];
       if (!dlg) return { ok: false, reason: 'no_main_dialog' };
-      var legs = Array.from(dlg.querySelectorAll('legend')).filter(function(l){
-        return /^(message|сообщение)$/i.test((l.textContent||'').trim());
-      });
-      if (!legs.length) return { ok: false, reason: 'no_message_legend' };
-      var fset = legs[0].closest('fieldset');
-      if (!fset) return { ok: false, reason: 'no_fieldset' };
-      var btn = fset.querySelector('button.button-KijOUKJc') || fset.querySelector('button');
+      var btn = messageButton(dlg);
       if (!btn) return { ok: false, reason: 'no_message_button' };
       btn.click();
       return { ok: true };
@@ -372,7 +403,8 @@ async function getMessageTextareaRect() {
         }
         return false;
       }
-      var ta = tas.filter(isMessageTa)[0] || tas[tas.length - 1];
+      var ta = popup.querySelector('[data-qa-id="alert-message-textarea"] textarea')
+        || tas.filter(isMessageTa)[0] || tas[tas.length - 1];
       var r = ta.getBoundingClientRect();
       return {
         x: r.left + Math.min(20, r.width / 2),
@@ -420,15 +452,10 @@ async function readMessageButtonText() {
   return await evaluate(`
     (function() {
       ${VISIBLE_FN}
+      ${MESSAGE_BUTTON_FN}
       var dlg = Array.from(document.querySelectorAll('${MAIN_DIALOG_SELECTOR}')).filter(visible)[0];
       if (!dlg) return null;
-      var legs = Array.from(dlg.querySelectorAll('legend')).filter(function(l){
-        return /^(message|сообщение)$/i.test((l.textContent||'').trim());
-      });
-      if (!legs.length) return null;
-      var fset = legs[0].closest('fieldset');
-      if (!fset) return null;
-      var btn = fset.querySelector('button.button-KijOUKJc') || fset.querySelector('button');
+      var btn = messageButton(dlg);
       return btn ? (btn.textContent || '').trim() : null;
     })()
   `);
@@ -481,7 +508,8 @@ async function fillMessageTextarea(messageText) {
         }
         return false;
       }
-      var ta = tas.filter(isMessageTa)[0] || tas[tas.length - 1];
+      var ta = popup.querySelector('[data-qa-id="alert-message-textarea"] textarea')
+        || tas.filter(isMessageTa)[0] || tas[tas.length - 1];
       var setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
       setter.call(ta, ta.value);
       ta.dispatchEvent(new Event('input', { bubbles: true }));
