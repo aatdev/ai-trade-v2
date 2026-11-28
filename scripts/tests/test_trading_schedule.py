@@ -2002,11 +2002,16 @@ class TestParseSignalsMd:
 # Short-branch market-pressure gate (_short_conditions)
 # --------------------------------------------------------------------------- #
 def _weekdays_ago(n: int) -> str:
-    """ISO date n weekdays back from today."""
+    """ISO date n US trading days back from today.
+
+    Uses the scheduler's own calendar (weekends AND market holidays), so the
+    position-age assertions don't flip when a holiday like Thanksgiving falls
+    inside the window.
+    """
     d = dt.date.today()
     while n > 0:
         d -= dt.timedelta(days=1)
-        if d.weekday() < 5:
+        if ts.is_us_trading_day(d):
             n -= 1
     return d.isoformat()
 
