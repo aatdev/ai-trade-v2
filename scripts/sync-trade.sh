@@ -1,37 +1,42 @@
 #!/usr/bin/env bash
-# Sync this repo to /opt/trade on the trading server, and pull generated
-# artifacts back.
+# Sync a secondary (local) checkout with the trading server's /opt/trade.
 #
+# The PRIMARY working copy is the git checkout at /opt/trade on the server:
+# code changes are made there and travel via git (commit/push on the server,
+# `git pull` locally). This script exists for the server-generated data.
+#
+#   pull  (default, server → local): copy ONLY trading-data/ and reports/ back
+#                            down (additive — never deletes local files).
 #   push  (local → server):  mirror the repo into /opt/trade with --delete,
 #                            skipping caches/venv/logs AND the server-owned
-#                            data dirs (trading-data, reports) so a push never
-#                            clobbers what the server generates.
-#   pull  (server → local):  copy ONLY trading-data/ and reports/ back down
-#                            (additive — never deletes local files).
-#   both  (default):         push then pull.
+#                            data dirs. REFUSED when the remote dir is a git
+#                            checkout (it would desync its .git from the
+#                            working tree); override with --force-push.
+#   both:                    push then pull (same --force-push rule).
 #
 # Usage:
-#   scripts/sync-trade.sh [push|pull|both] [-n|--dry-run]
+#   scripts/sync-trade.sh [pull|push|both] [-n|--dry-run] [--force-push]
 #
-#   scripts/sync-trade.sh -n            # dry-run both directions (preview)
-#   scripts/sync-trade.sh push          # deploy code only
-#   scripts/sync-trade.sh pull          # fetch trading-data + reports only
+#   scripts/sync-trade.sh -n            # preview the pull
+#   scripts/sync-trade.sh               # fetch trading-data + reports
 #
-# ALWAYS dry-run first if unsure — `push` deletes remote files that aren't
-# present locally (except the protected/excluded paths below).
-#
-# Server + paths are overridable via env: TRADE_HOST, TRADE_USER, TRADE_SSH_KEY,
-# TRADE_REMOTE_DIR, TRADE_LOCAL_DIR.
+# Server + paths come from env (or the repo's .envrc, sourced if present):
+# TRADE_HOST (required), TRADE_USER, TRADE_SSH_KEY, TRADE_REMOTE_DIR,
+# TRADE_LOCAL_DIR.
 set -euo pipefail
-
-# --- Config (env-overridable) ------------------------------------------------
-REMOTE_HOST="${TRADE_HOST:-179.237.81.138}"
-REMOTE_USER="${TRADE_USER:-ubuntu}"
-SSH_KEY="${TRADE_SSH_KEY:-/Users/alex/Etc/ingomaniak_ssh.key}"
-REMOTE_DIR="${TRADE_REMOTE_DIR:-/opt/trade}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOCAL_DIR="${TRADE_LOCAL_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+
+# direnv is optional: load the gitignored .envrc ourselves so TRADE_* is set.
+# shellcheck disable=SC1091
+[ -f "$LOCAL_DIR/.envrc" ] && . "$LOCAL_DIR/.envrc"
+
+# --- Config (env-overridable) ------------------------------------------------
+REMOTE_HOST="${TRADE_HOST:-}"
+REMOTE_USER="${TRADE_USER:-ubuntu}"
+SSH_KEY="${TRADE_SSH_KEY:-$HOME/Etc/ingomaniak_ssh.key}"
+REMOTE_DIR="${TRADE_REMOTE_DIR:-/opt/trade}"
 
 # Never pushed (secrets, caches, virtualenvs, logs, VCS). Unanchored → matched
 # at any depth (e.g. node_modules under ui/, any nested __pycache__-style cruft).
@@ -55,22 +60,32 @@ EXCLUDES=(
 PULL_DIRS=(trading-data reports)
 
 # --- Args --------------------------------------------------------------------
-MODE=both
+MODE=pull
 DRYRUN=""
+FORCE_PUSH=""
 while [ $# -gt 0 ]; do
   case "$1" in
     push|pull|both) MODE="$1" ;;
     -n|--dry-run)   DRYRUN="--dry-run" ;;
+    --force-push)   FORCE_PUSH=1 ;;
     -h|--help)      awk 'NR==1{next} /^#/{sub(/^# ?/,"");print;next} {exit}' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "sync-trade: unknown argument '$1'" >&2; exit 2 ;;
   esac
   shift
 done
 
+if [ -z "$REMOTE_HOST" ]; then
+  echo "sync-trade: set TRADE_HOST (env or $LOCAL_DIR/.envrc)" >&2
+  exit 2
+fi
+
 log() { printf '\n\033[1;36m[sync-trade] %s\033[0m\n' "$*"; }
 
-SSH_OPTS=(-o ConnectTimeout=20 -o StrictHostKeyChecking=accept-new -i "$SSH_KEY")
-RSH="ssh -o ConnectTimeout=20 -o StrictHostKeyChecking=accept-new -i $SSH_KEY"
+# One multiplexed connection for every ssh/rsync call: the server rate-limits
+# new SSH connections (a pull alone would otherwise open four).
+CM_OPTS="-o ControlMaster=auto -o ControlPath=/tmp/sync-trade-%C -o ControlPersist=60"
+SSH_OPTS=(-o ConnectTimeout=20 -o StrictHostKeyChecking=accept-new $CM_OPTS -i "$SSH_KEY")
+RSH="ssh -o ConnectTimeout=20 -o StrictHostKeyChecking=accept-new $CM_OPTS -i $SSH_KEY"
 REMOTE="$REMOTE_USER@$REMOTE_HOST"
 
 remote_ssh() { ssh "${SSH_OPTS[@]}" "$REMOTE" "$@"; }
@@ -87,6 +102,12 @@ ensure_remote_dir() {
 }
 
 do_push() {
+  if [ -z "$FORCE_PUSH" ] && remote_ssh "test -d '$REMOTE_DIR/.git'"; then
+    echo "sync-trade: $REMOTE_DIR on $REMOTE_HOST is the primary git checkout —" \
+      "change code there and move it with git. Refusing to rsync over it" \
+      "(pass --force-push to override)." >&2
+    exit 1
+  fi
   ensure_remote_dir
   local args=(-az --delete --human-readable --info=progress2 --partial)
   [ -n "$DRYRUN" ] && args+=("$DRYRUN")
